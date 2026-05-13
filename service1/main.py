@@ -1,17 +1,14 @@
 import datetime
 import json
 import os
-from flask import Flask, jsonify
 from google.cloud import storage
-
-app = Flask(__name__)
 
 GCS_BUCKET = os.environ.get("GCS_BUCKET")
 if not GCS_BUCKET:
     raise RuntimeError("Environment variable GCS_BUCKET must be set")
 
-@app.route("/", methods=["GET", "POST"])
-def extract_to_gcs():
+
+def extract_to_gcs(request):
     timestamp = datetime.datetime.utcnow().strftime("%Y%m%dT%H%M%SZ")
     filename = f"extract/extracted_data_{timestamp}.json"
     payload = {
@@ -29,9 +26,10 @@ def extract_to_gcs():
         json.dumps(payload, indent=2), content_type="application/json"
     )
 
-    return jsonify({
+    response_body = {
         "status": "success",
         "bucket": GCS_BUCKET,
         "object": filename,
         "generated_at": timestamp,
-    })
+    }
+    return json.dumps(response_body), 200, {"Content-Type": "application/json"}

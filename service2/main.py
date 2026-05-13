@@ -1,21 +1,19 @@
+import base64
 import json
 import os
-from flask import Flask, request, jsonify
 from google.cloud import bigquery, storage
 from google.api_core.exceptions import NotFound
 
-app = Flask(__name__)
+PROJECT_ID = os.environ.get("PROJECT_ID")
+DATASET_ID = os.environ.get("DATASET_ID")
+TABLE_ID = os.environ.get("TABLE_ID")
 
-BIGQUERY_PROJECT = os.environ.get("BIGQUERY_PROJECT")
-BIGQUERY_DATASET = os.environ.get("BIGQUERY_DATASET")
-BIGQUERY_TABLE = os.environ.get("BIGQUERY_TABLE")
-
-if not BIGQUERY_PROJECT or not BIGQUERY_DATASET or not BIGQUERY_TABLE:
+if not PROJECT_ID or not DATASET_ID or not TABLE_ID:
     raise RuntimeError(
-        "Environment variables BIGQUERY_PROJECT, BIGQUERY_DATASET, and BIGQUERY_TABLE must all be set"
+        "Environment variables PROJECT_ID, DATASET_ID, and TABLE_ID must all be set"
     )
 
-bq_client = bigquery.Client(project=BIGQUERY_PROJECT)
+bq_client = bigquery.Client(project=PROJECT_ID)
 storage_client = storage.Client()
 
 TABLE_SCHEMA = [
@@ -29,16 +27,14 @@ def parse_event(payload):
     if not payload:
         return None
     if isinstance(payload, dict):
+        if payload.get("bucket") and payload.get("name"):
+            return payload
         if payload.get("data") and isinstance(payload["data"], dict):
             nested = payload["data"]
             if nested.get("bucket") and nested.get("name"):
                 return nested
-        if payload.get("bucket") and payload.get("name"):
-            return payload
         if payload.get("message") and payload["message"].get("data"):
             try:
-                import base64
-
                 decoded = base64.b64decode(payload["message"]["data"]).decode("utf-8")
                 return parse_event(json.loads(decoded))
             except Exception:
@@ -47,8 +43,8 @@ def parse_event(payload):
 
 
 def ensure_table():
-    dataset_ref = bigquery.DatasetReference(BIGQUERY_PROJECT, BIGQUERY_DATASET)
-    table_ref = dataset_ref.table(BIGQUERY_TABLE)
+    dataset_ref = bigquery.DatasetReference(PROJECT_ID, DATASET_ID)
+    table_ref = dataset_ref.table(TABLE_ID)
 
     try:
         bq_client.get_dataset(dataset_ref)
@@ -65,17 +61,15 @@ def ensure_table():
     return table
 
 
-@app.route("/", methods=["POST"])
-def load_to_bigquery():
-    payload = request.get_json(silent=True)
-    event = parse_event(payload)
-    if event is None:
-        return jsonify({"error": "Unable to parse Cloud Storage event payload"}), 400
+def gcs_to_bigquery(event, context):
+    event_data = parse_event(event)
+    if event_data is None:
+        raise ValueError("Unable to parse Cloud Storage event payload")
 
-    bucket_name = event.get("bucket")
-    object_name = event.get("name")
+    bucket_name = event_data.get("bucket")
+    object_name = event_data.get("name")
     if not bucket_name or not object_name:
-        return jsonify({"error": "Missing bucket or object name in event payload"}), 400
+        raise ValueError("Missing bucket or object name in event payload")
 
     blob = storage_client.bucket(bucket_name).blob(object_name)
     contents = blob.download_as_text()
@@ -83,7 +77,7 @@ def load_to_bigquery():
     try:
         document = json.loads(contents)
     except json.JSONDecodeError as exc:
-        return jsonify({"error": "Unable to decode JSON from GCS object", "detail": str(exc)}), 400
+        raise ValueError(f"Unable to decode JSON from GCS object: {exc}")
 
     rows = []
     if isinstance(document, dict) and "rows" in document and isinstance(document["rows"], list):
@@ -100,11 +94,16 @@ def load_to_bigquery():
         rows = [document]
 
     if not rows:
-        return jsonify({"error": "No rows were found in the incoming JSON payload"}), 400
+        raise ValueError("No rows were found in the incoming JSON payload")
 
     table = ensure_table()
     errors = bq_client.insert_rows_json(table, rows)
     if errors:
-        return jsonify({"error": "BigQuery insert errors", "details": errors}), 500
+        raise RuntimeError(f"BigQuery insert errors: {errors}")
 
-    return jsonify({"status": "success", "inserted_rows": len(rows), "table": f"{BIGQUERY_PROJECT}.{BIGQUERY_DATASET}.{BIGQUERY_TABLE}", "source_object": object_name})
+    return {
+        "status": "success",
+        "inserted_rows": len(rows),
+        "table": f"{PROJECT_ID}.{DATASET_ID}.{TABLE_ID}",
+        "source_object": object_name,
+    }

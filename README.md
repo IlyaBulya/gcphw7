@@ -1,28 +1,28 @@
-# Cloud Run ETL Pipeline
+# Cloud Functions ETL Pipeline
 
-This repository contains a simple ETL pipeline implemented as two Cloud Run services.
+This repository contains a simple ETL pipeline implemented as two Cloud Functions Gen2 services.
 
 ## Architecture
 
-1. **Extractor service** (`service1`)
-   - Exposes an HTTP endpoint.
+1. **Extractor function** (`service1/`)
+   - An HTTP-triggered Cloud Function.
    - Generates sample JSON payload data.
    - Saves the payload to a configured Google Cloud Storage bucket.
 
-2. **Loader service** (`service2`)
-   - Is triggered by Cloud Storage `object.finalize` events.
+2. **Loader function** (`service2/`)
+   - A Cloud Function triggered by GCS `object.finalize` events.
    - Reads the uploaded JSON file from GCS.
    - Inserts the parsed rows into BigQuery.
 
 3. **Cloud Scheduler**
-   - Calls the extractor service on a regular schedule.
+   - Calls the extractor function on a regular schedule.
    - Each run produces a new object in GCS.
-   - The object upload triggers the loader service.
+   - The uploaded object triggers the loader function.
 
 ## Repository Contents
 
-- `service1/` - extractor service
-- `service2/` - loader service
+- `service1/` - extractor function source
+- `service2/` - loader function source
 - `deploy.sh` - deploy and resource-creation helper script
 - `.github/workflows/deploy.yml` - GitHub Actions deployment workflow template
 
@@ -31,12 +31,12 @@ This repository contains a simple ETL pipeline implemented as two Cloud Run serv
 - Google Cloud project with billing enabled
 - `gcloud` CLI installed and authenticated
 - `bq`, `gsutil`, and `gcloud` components available
-- Permissions to create Cloud Run services, Eventarc triggers, Cloud Scheduler jobs, GCS buckets, and BigQuery datasets
+- Permissions to create Cloud Functions, Cloud Scheduler jobs, GCS buckets, and BigQuery datasets
 
 ## Required APIs
 
 ```bash
-gcloud services enable run.googleapis.com eventarc.googleapis.com cloudscheduler.googleapis.com storage.googleapis.com bigquery.googleapis.com
+gcloud services enable cloudfunctions.googleapis.com cloudbuild.googleapis.com cloudscheduler.googleapis.com storage.googleapis.com bigquery.googleapis.com
 ```
 
 ## Deployment
@@ -49,7 +49,6 @@ export REGION="us-central1"
 export BUCKET="your-unique-etl-bucket-name"
 export DATASET="etl_dataset"
 export TABLE="extracted_data"
-export SCHEDULER_SA="${PROJECT}@appspot.gserviceaccount.com"
 ```
 
 2. Run the deploy helper:
@@ -60,22 +59,22 @@ chmod +x deploy.sh
 ./deploy.sh
 ```
 
-3. Confirm the extractor service is reachable and the scheduler job exists.
+3. Confirm the extractor function is reachable and the scheduler job exists.
 
-## Eventarc trigger
+## GCS-triggered loader
 
-The loader service is wired to Cloud Storage using Eventarc. When `service1` uploads a JSON object to the configured bucket, Eventarc delivers a storage finalization event to `service2`.
+The loader function is wired to Cloud Storage object finalization events. When `service1` uploads a JSON object to the configured bucket, Cloud Functions Gen2 invokes `service2` with the event payload.
 
 ## Cloud Scheduler
 
-The scheduler job runs hourly by default (`0 * * * *`) and invokes the extractor service.
+The scheduler job runs hourly by default (`0 * * * *`) and invokes the extractor function.
 
 ## Manual Testing
 
-1. Call the extractor service manually:
+1. Call the extractor function manually:
 
 ```bash
-EXTRACTOR_URL=$(gcloud run services describe etl-extractor --project="$PROJECT" --region="$REGION" --format='value(status.url)')
+EXTRACTOR_URL=$(gcloud functions describe extract-to-gcs --region="$REGION" --format='value(serviceConfig.uri)')
 curl -X GET "$EXTRACTOR_URL"
 ```
 
@@ -102,10 +101,9 @@ A workflow template is included at `.github/workflows/deploy.yml` for continuous
 - `GCS_BUCKET`
 - `BIGQUERY_DATASET`
 - `BIGQUERY_TABLE`
-- `SCHEDULER_SA`
 - `GCP_SA_KEY`
 
 ## Notes
 
-- If you want to keep the extractor service private, remove `--allow-unauthenticated` and configure Cloud Scheduler to use OIDC.
-- The repository is ready to be pushed to GitHub once you have a remote destination configured.
+- The functions are deployed as Cloud Functions Gen2 without Dockerfiles, so Google builds the container automatically.
+- If you want to keep the extractor function private, remove `--allow-unauthenticated` from `deploy.sh` and configure Cloud Scheduler with OIDC.

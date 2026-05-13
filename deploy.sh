@@ -6,9 +6,8 @@ REGION=${REGION:-us-central1}
 BUCKET=${BUCKET:-}
 DATASET=${DATASET:-etl_dataset}
 TABLE=${TABLE:-extracted_data}
-EXTRACTOR_SERVICE=etl-extractor
-LOADER_SERVICE=etl-loader
-TRIGGER_NAME=etl-loader-trigger
+EXTRACTOR_FUNCTION=extract-to-gcs
+LOADER_FUNCTION=gcs-to-bigquery
 SCHEDULER_JOB=etl-extract-job
 
 if [[ -z "$PROJECT" || -z "$BUCKET" ]]; then
@@ -23,7 +22,7 @@ if ! command -v gcloud >/dev/null 2>&1; then
 fi
 
 echo "Enabling required APIs..."
-gcloud services enable run.googleapis.com eventarc.googleapis.com cloudscheduler.googleapis.com storage.googleapis.com bigquery.googleapis.com --project="$PROJECT"
+gcloud services enable cloudfunctions.googleapis.com cloudbuild.googleapis.com cloudscheduler.googleapis.com storage.googleapis.com bigquery.googleapis.com --project="$PROJECT"
 
 echo "Creating GCS bucket if needed..."
 if ! gsutil ls -b "gs://$BUCKET" >/dev/null 2>&1; then
@@ -35,47 +34,40 @@ if ! bq --location="$REGION" show --dataset "$PROJECT:$DATASET" >/dev/null 2>&1;
   bq --location="$REGION" mk --dataset "$PROJECT:$DATASET"
 fi
 
-echo "Deploying extractor service to Cloud Run..."
-gcloud run deploy "$EXTRACTOR_SERVICE" \
-  --project="$PROJECT" \
+echo "Deploying extractor function..."
+gcloud functions deploy "$EXTRACTOR_FUNCTION" \
+  --gen2 \
+  --runtime=python312 \
   --region="$REGION" \
   --source=service1 \
+  --entry-point=extract_to_gcs \
+  --trigger-http \
   --allow-unauthenticated \
   --set-env-vars=GCS_BUCKET="$BUCKET"
 
-echo "Deploying loader service to Cloud Run..."
-gcloud run deploy "$LOADER_SERVICE" \
-  --project="$PROJECT" \
+echo "Deploying loader function..."
+gcloud functions deploy "$LOADER_FUNCTION" \
+  --gen2 \
+  --runtime=python312 \
   --region="$REGION" \
   --source=service2 \
-  --allow-unauthenticated \
-  --set-env-vars=BIGQUERY_PROJECT="$PROJECT",BIGQUERY_DATASET="$DATASET",BIGQUERY_TABLE="$TABLE"
+  --entry-point=gcs_to_bigquery \
+  --trigger-event-filters="type=google.cloud.storage.object.v1.finalized" \
+  --trigger-event-filters="bucket=$BUCKET" \
+  --set-env-vars=PROJECT_ID="$PROJECT",DATASET_ID="$DATASET",TABLE_ID="$TABLE"
 
-echo "Creating Eventarc trigger for GCS object finalize events..."
-if ! gcloud eventarc triggers describe "$TRIGGER_NAME" --project="$PROJECT" --location="$REGION" >/dev/null 2>&1; then
-  gcloud eventarc triggers create "$TRIGGER_NAME" \
-    --project="$PROJECT" \
-    --location="$REGION" \
-    --destination-run-service="$LOADER_SERVICE" \
-    --destination-run-region="$REGION" \
-    --event-filters="type=google.cloud.storage.object.v1.finalized" \
-    --event-filters="bucket=$BUCKET"
-else
-  echo "Eventarc trigger $TRIGGER_NAME already exists"
-fi
-
-SERVICE_URL=$(gcloud run services describe "$EXTRACTOR_SERVICE" --project="$PROJECT" --region="$REGION" --format='value(status.url)')
+EXTRACTOR_URL=$(gcloud functions describe "$EXTRACTOR_FUNCTION" --region="$REGION" --format='value(serviceConfig.uri)')
 
 if ! gcloud scheduler jobs describe "$SCHEDULER_JOB" --project="$PROJECT" --location="$REGION" >/dev/null 2>&1; then
-  echo "Creating Cloud Scheduler job to invoke extractor service every hour..."
+  echo "Creating Cloud Scheduler job to invoke extractor function every hour..."
   gcloud scheduler jobs create http "$SCHEDULER_JOB" \
     --project="$PROJECT" \
     --location="$REGION" \
     --schedule="0 * * * *" \
-    --uri="$SERVICE_URL" \
+    --uri="$EXTRACTOR_URL" \
     --http-method=GET
 else
   echo "Cloud Scheduler job $SCHEDULER_JOB already exists"
 fi
 
-printf "\nDeployment complete.\nExtractor URL: %s\n" "$SERVICE_URL"
+printf "\nDeployment complete.\nExtractor URL: %s\n" "$EXTRACTOR_URL"

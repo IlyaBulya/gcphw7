@@ -1,4 +1,4 @@
-name: Deploy Cloud Run ETL
+name: Deploy Cloud Functions ETL
 
 on:
   push:
@@ -17,7 +17,7 @@ jobs:
           export_default_credentials: true
       - name: Enable required APIs
         run: |
-          gcloud services enable run.googleapis.com eventarc.googleapis.com cloudscheduler.googleapis.com storage.googleapis.com bigquery.googleapis.com
+          gcloud services enable cloudfunctions.googleapis.com cloudbuild.googleapis.com cloudscheduler.googleapis.com storage.googleapis.com bigquery.googleapis.com
       - name: Deploy ETL pipeline
         run: |
           chmod +x ./deploy.sh
