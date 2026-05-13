@@ -1,0 +1,3 @@
+Flask==2.3.4
+gunicorn==22.1.0
+google-cloud-storage==3.19.0
