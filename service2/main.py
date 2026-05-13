@@ -1,6 +1,7 @@
 import base64
 import json
 import os
+from datetime import datetime
 from google.cloud import bigquery, storage
 from google.api_core.exceptions import NotFound
 
@@ -40,6 +41,15 @@ def parse_event(payload):
             except Exception:
                 return None
     return None
+
+
+def normalize_timestamp(value):
+    if not value:
+        return None
+    try:
+        return datetime.strptime(value, "%Y%m%dT%H%M%SZ").strftime("%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return value
 
 
 def ensure_table():
@@ -86,7 +96,7 @@ def gcs_to_bigquery(event, context):
             if isinstance(row, dict):
                 row_copy = dict(row)
                 if generated_at:
-                    row_copy["generated_at"] = generated_at
+                    row_copy["generated_at"] = normalize_timestamp(generated_at)
                 rows.append(row_copy)
     elif isinstance(document, list):
         rows = document

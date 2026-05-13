@@ -1,1 +1,1 @@
-google-cloud-storage==3.19.0
+google-cloud-storage==3.10.1
